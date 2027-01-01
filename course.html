@@ -244,6 +244,7 @@
                     <input type="file" id="csvFileInput" accept=".csv" onchange="handleCSVUpload(event)" multiple class="hidden">
                     <button onclick="triggerCSVUpload()" class="px-4 py-2 text-xs font-bold bg-slate-800 text-white rounded-xl shadow-md flex items-center gap-1.5 hover:bg-slate-700 transition-colors active:scale-95">📥 匯入班表</button>
                     <button onclick="exportCSV()" class="px-4 py-2 text-xs font-bold btn-3d-secondary rounded-xl flex items-center gap-1.5">匯出報表</button>
+                    <button onclick="exportMonthlyCSV()" class="px-4 py-2 text-xs font-bold btn-3d-secondary rounded-xl flex items-center gap-1.5 text-indigo-700 border-indigo-200">📅 匯出月報表</button>
                     <button onclick="openSalaryTrackerModal()" class="px-4 py-2 text-xs font-bold btn-3d-success rounded-xl flex items-center gap-1.5">💵 兼職核算</button>
                     <button onclick="openFlexTrackerModal()" class="px-4 py-2 text-xs font-bold btn-3d-primary rounded-xl flex items-center gap-1.5">合規結算</button>
                 </div>
@@ -1332,6 +1333,135 @@
                 });
             }); });
             const link = document.createElement("a"); link.setAttribute("href", encodeURI(csvContent)); link.setAttribute("download", `排班表_${state.date}.csv`); document.body.appendChild(link); link.click(); document.body.removeChild(link);
+        }
+
+        async function exportMonthlyCSV() {
+            let targetYear, targetMonth;
+            if (currentActiveView === 'month') {
+                targetYear = currentCalendarMonth.getFullYear();
+                targetMonth = currentCalendarMonth.getMonth() + 1;
+            } else {
+                const parts = state.date.split('-');
+                targetYear = parseInt(parts[0], 10);
+                targetMonth = parseInt(parts[1], 10);
+            }
+
+            const monthPad = String(targetMonth).padStart(2, '0');
+            const lastDay = new Date(targetYear, targetMonth, 0).getDate();
+            const startDateStr = `${targetYear}-${monthPad}-01`;
+            const endDateStr = `${targetYear}-${monthPad}-${String(lastDay).padStart(2, '0')}`;
+            const targetMonthStr = `${targetYear}-${monthPad}`;
+
+            const overlay = document.getElementById('loadingOverlay');
+            overlay.classList.remove('hidden');
+
+            try {
+                const [eventsRes, teachersRes] = await Promise.all([
+                    supabaseClient
+                        .from('events')
+                        .select('*')
+                        .gte('date', startDateStr)
+                        .lte('date', endDateStr)
+                        .limit(5000),
+                    supabaseClient
+                        .from('teachers')
+                        .select('*')
+                ]);
+
+                if (eventsRes.error) throw eventsRes.error;
+                const eData = eventsRes.data || [];
+                if (eData.length === 0) {
+                    alert(`📅 ${targetMonthStr} 目前查無任何排班紀錄。`);
+                    return;
+                }
+
+                const rawTeachers = (teachersRes.data || []).sort((a, b) =>
+                    String(a.id).localeCompare(String(b.id), undefined, { numeric: true })
+                );
+                const teacherMap = new Map();
+                const teacherOrder = new Map();
+                rawTeachers.forEach((t, idx) => {
+                    teacherMap.set(String(t.id), t);
+                    teacherOrder.set(String(t.id), idx);
+                });
+
+                const blockOrder = { '上午': 0, '下午': 1, '晚上': 2 };
+                const weekDays = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
+
+                eData.sort((a, b) => {
+                    if (a.date !== b.date) return a.date.localeCompare(b.date);
+                    const ba = blockOrder[a.block] ?? 99;
+                    const bb = blockOrder[b.block] ?? 99;
+                    if (ba !== bb) return ba - bb;
+                    const ta = teacherOrder.get(String(a.teacher_id)) ?? 999;
+                    const tb = teacherOrder.get(String(b.teacher_id)) ?? 999;
+                    if (ta !== tb) return ta - tb;
+                    return (a.exact_time || '').localeCompare(b.exact_time || '');
+                });
+
+                const headers = ['排班日期', '星期', '時段區塊', '教師姓名', '職務狀態', '資料類型', '開始時間', '結束時間', '授課時數', '課程名稱/假別', '詳細事由', '最新狀態'];
+                const rows = [headers.join(',')];
+
+                eData.forEach(e => {
+                    const t = teacherMap.get(String(e.teacher_id));
+                    const tName = t ? (t.name || '未命名') : String(e.teacher_id);
+                    const tRole = !t ? '未知' : (
+                        t.type === 'fulltime' ? '內部' :
+                        t.type === 'responsible' ? '負責人' :
+                        t.type === 'external' ? '外聘' : '兼職'
+                    );
+
+                    const [y, m, d] = e.date.split('-').map(Number);
+                    const weekStr = weekDays[new Date(y, m - 1, d).getDay()];
+
+                    let st = '', et = '', hoursStr = '';
+                    if (e.exact_time && e.exact_time.includes('-')) {
+                        [st, et] = e.exact_time.split('-').map(s => s.trim());
+                        if (e.type === 'class') {
+                            const hrs = calcHoursFromTimeStr(e.exact_time);
+                            if (!isNaN(hrs) && hrs > 0) {
+                                hoursStr = hrs % 1 === 0 ? String(hrs) : hrs.toFixed(1);
+                            }
+                        }
+                    } else {
+                        st = '00:00';
+                        et = '23:59';
+                    }
+
+                    const line = [
+                        e.date,
+                        weekStr,
+                        e.block || '',
+                        tName,
+                        tRole,
+                        e.type === 'class' ? '排課' : '休假',
+                        st,
+                        et,
+                        hoursStr,
+                        e.desc_text || '',
+                        e.reason || '無',
+                        e.status === 'active' ? '生效中' : '已取消'
+                    ].map(cell => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',');
+
+                    rows.push(line);
+                });
+
+                const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `排班月報表_${targetMonthStr}.csv`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                URL.revokeObjectURL(url);
+
+            } catch (err) {
+                console.error('匯出月報表失敗:', err);
+                alert('匯出月報表失敗：' + (err.message || err));
+            } finally {
+                overlay.classList.add('hidden');
+            }
         }
     </script>
 </body>
