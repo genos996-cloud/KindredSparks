@@ -1,0 +1,1204 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>邱小民社會｜班部對帳課表產生器（高清 PNG 直出）</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Noto Sans TC', 'Microsoft JhengHei', sans-serif;
+            background-color: #f1f5f9;
+            background-image:
+                radial-gradient(at 90% 0%, rgba(224, 231, 255, 0.7) 0px, transparent 45%),
+                radial-gradient(at 0% 10%, rgba(241, 245, 249, 0.9) 0px, transparent 50%);
+            background-attachment: fixed;
+            color: #0f172a;
+        }
+        .tabular-nums { font-variant-numeric: tabular-nums; }
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.88);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.8);
+            box-shadow: 0 10px 30px -10px rgba(15, 23, 42, 0.08);
+        }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+        /* 確保匯出區（#exportStage）純白高對比、無 backdrop-filter，讓 html2canvas 100% 零失真 */
+        #exportStage {
+            background: #ffffff;
+            color: #0f172a;
+            width: 960px;
+            min-width: 960px;
+            box-sizing: border-box;
+        }
+        #exportStage * {
+            box-sizing: border-box;
+            letter-spacing: 0.01em;
+        }
+        .stage-wrapper {
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+        }
+        .branch-item-active {
+            background: linear-gradient(135deg, #4338ca, #4f46e5);
+            color: #ffffff;
+            box-shadow: 0 6px 16px -4px rgba(67, 56, 202, 0.38);
+        }
+        .branch-item-active .sub-meta { color: rgba(255, 255, 255, 0.85); }
+        .branch-item-active .hrs-pill { background: rgba(255, 255, 255, 0.2); color: #ffffff; border-color: rgba(255,255,255,0.25); }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+    <!-- 頂部控制列 -->
+    <header class="sticky top-0 z-40 glass-panel border-b border-slate-200/80 px-4 md:px-6 py-3">
+        <div class="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center text-xl shadow-sm">🎯</div>
+                <div>
+                    <h1 class="text-base md:text-lg font-black text-slate-900 leading-tight">班部專屬對帳課表 SPA</h1>
+                    <p class="text-[11px] font-bold text-slate-500">吃月報表 CSV ➔ 彈夾切班部 ➔ 一鍵高清 PNG 丟 LINE</p>
+                </div>
+                <span id="loadedMonthBadge" class="hidden ml-2 px-3 py-1 rounded-full bg-indigo-100 text-indigo-800 text-xs font-black tabular-nums"></span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+                <input type="file" id="csvInput" accept=".csv" class="hidden" onchange="handleFileSelect(event)">
+                <button onclick="document.getElementById('csvInput').click()" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition active:scale-95 flex items-center gap-1.5">
+                    📂 匯入月報表 CSV
+                </button>
+
+                <button id="btnAuditModal" onclick="openAuditModal()" class="hidden px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition active:scale-95 flex items-center gap-1.5">
+                    🔍 內部稽核 (<span id="auditWarnCount" class="tabular-nums">0</span>)
+                </button>
+
+                <button id="btnBatchZip" onclick="exportAllBranchesZip()" class="hidden px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition active:scale-95 flex items-center gap-1.5">
+                    ⚡ 全部班部打包 PNG (ZIP)
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- 初始拖放上傳區 -->
+    <section id="emptyState" class="flex-1 flex items-center justify-center p-6">
+        <div id="dropZone"
+             onclick="document.getElementById('csvInput').click()"
+             ondragover="handleDragOver(event)"
+             ondragleave="handleDragLeave(event)"
+             ondrop="handleDrop(event)"
+             class="glass-panel max-w-xl w-full rounded-3xl p-10 md:p-14 text-center border-2 border-dashed border-indigo-300 hover:border-indigo-500 hover:bg-white cursor-pointer transition-all">
+            <div class="w-20 h-20 mx-auto rounded-3xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-4xl mb-6 shadow-inner">
+                📥
+            </div>
+            <h2 class="text-2xl font-black text-slate-800 mb-2">拖放或點選「排班月報表 CSV」</h2>
+            <p class="text-sm text-slate-500 font-medium leading-relaxed mb-6">
+                直接匯入舊系統產出的 <code class="px-1.5 py-0.5 rounded bg-slate-100 text-indigo-700 font-bold">排班月報表_YYYY-MM.csv</code>。<br>
+                系統將在本地瀏覽器自動剔除「已取消」與「休假」，瞬間裝填所有班部對帳單。
+            </p>
+            <div class="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-indigo-600 text-white text-sm font-black shadow-md hover:bg-indigo-700 transition">
+                選擇 CSV 檔案開始轉換
+            </div>
+            <div class="mt-8 pt-6 border-t border-slate-200/70 grid grid-cols-3 gap-3 text-xs text-slate-500 font-bold">
+                <div class="bg-slate-50 rounded-xl p-3">🔒 100% 離線運算<br><span class="text-[10px] font-medium text-slate-400">資料不上傳外部</span></div>
+                <div class="bg-slate-50 rounded-xl p-3">🎯 單一班部隔離<br><span class="text-[10px] font-medium text-slate-400">絕不外洩他校與職稱</span></div>
+                <div class="bg-slate-50 rounded-xl p-3">📸 2.5x 高清 PNG<br><span class="text-[10px] font-medium text-slate-400">直丟 LINE 清晰唯讀</span></div>
+            </div>
+        </div>
+    </section>
+
+    <!-- 主工作區（匯入後顯示） -->
+    <main id="workspace" class="hidden flex-1 max-w-[1600px] w-full mx-auto p-3 md:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+
+        <!-- 左側：班部彈夾清單 (Magazine) -->
+        <aside class="lg:col-span-3 glass-panel rounded-2xl p-4 flex flex-col lg:sticky lg:top-[76px] lg:max-h-[calc(100vh-96px)]">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-sm font-black text-slate-800 flex items-center gap-1.5">
+                    <span>🗂️ 班部彈夾</span>
+                    <span id="branchTotalBadge" class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-black tabular-nums">0 間</span>
+                </h2>
+                <label class="flex items-center gap-1.5 text-[11px] font-bold text-slate-500 cursor-pointer select-none">
+                    <input type="checkbox" id="hideOnlineCheck" onchange="renderBranchList()" class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500">
+                    隱藏線上學院
+                </label>
+            </div>
+
+            <!-- 搜尋框 -->
+            <div class="relative mb-3">
+                <input type="text" id="branchSearch" oninput="renderBranchList()" placeholder="搜尋班部、品牌或老師..."
+                       class="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-indigo-500 focus:outline-none text-xs font-bold text-slate-700 transition">
+                <span class="absolute left-3 top-2.5 text-slate-400 text-xs">🔎</span>
+            </div>
+
+            <!-- 班部清單 -->
+            <div id="branchListContainer" class="flex-1 overflow-y-auto space-y-1.5 pr-1 max-h-[340px] lg:max-h-none"></div>
+
+            <!-- 左下守恆小卡 -->
+            <div class="mt-3 pt-3 border-t border-slate-200/80 flex items-center justify-between text-[11px] font-bold text-slate-500 tabular-nums">
+                <span>有效排課：<strong id="statActiveCount" class="text-slate-800">0</strong> 堂</span>
+                <span>全月總時數：<strong id="statTotalHours" class="text-indigo-700">0.0</strong> hr</span>
+            </div>
+        </aside>
+
+        <!-- 右側：操作列 ＋ 高清 PNG 預覽舞台 -->
+        <section class="lg:col-span-9 space-y-4 min-w-0">
+
+            <!-- 班部操作工具列（不會被截進 PNG） -->
+            <div class="glass-panel rounded-2xl p-4 space-y-3">
+                <!-- 第一排：彈夾切換 + 主要輸出按鈕 -->
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div class="flex items-center gap-2">
+                        <button onclick="stepBranch(-1)" class="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 shadow-xs active:scale-95 transition">
+                            ◀ 上一間
+                        </button>
+                        <span id="magazinePosition" class="text-xs font-black text-slate-500 px-2 tabular-nums">1 / 22</span>
+                        <button onclick="stepBranch(1)" class="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 shadow-xs active:scale-95 transition">
+                            下一間 ▶
+                        </button>
+                        <button onclick="renameCurrentBranch()" class="ml-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 transition" title="修改對外顯示的班部名稱（會自動記憶）">
+                            ✎ 改抬頭名
+                        </button>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button onclick="copyLineText()" class="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-black shadow-xs transition active:scale-95 flex items-center gap-1.5">
+                            💬 複製 LINE 文字
+                        </button>
+                        <button id="btnDownloadPng" onclick="downloadCurrentPng()" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-md shadow-indigo-600/25 transition active:scale-95 flex items-center gap-1.5">
+                            📸 一鍵下載高清 PNG
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 第二排：版面模式 + 星期快篩 -->
+                <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200/70">
+                    <!-- 版面切換 -->
+                    <div class="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200/70">
+                        <button onclick="setLayoutMode('both')" id="modeBoth" class="px-3 py-1.5 rounded-lg text-xs font-black transition">📑 月曆＋明細</button>
+                        <button onclick="setLayoutMode('calendar')" id="modeCalendar" class="px-3 py-1.5 rounded-lg text-xs font-black transition">📅 僅月曆</button>
+                        <button onclick="setLayoutMode('table')" id="modeTable" class="px-3 py-1.5 rounded-lg text-xs font-black transition">📋 僅對帳明細</button>
+                    </div>
+
+                    <!-- 星期快篩 -->
+                    <div class="flex flex-wrap items-center gap-1" id="weekdayFilterBar"></div>
+                </div>
+
+                <!-- 內部時段異常提醒（僅操作者可見，絕不印在 PNG） -->
+                <div id="branchAnomalyBanner" class="hidden rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-xs font-bold text-amber-800 flex items-center justify-between gap-2">
+                    <span id="branchAnomalyText"></span>
+                    <button onclick="openAuditModal()" class="underline text-amber-900 hover:text-amber-700 shrink-0">查看異常明細</button>
+                </div>
+            </div>
+
+            <!-- 所見即所得 PNG 舞台容器 -->
+            <div class="stage-wrapper rounded-2xl bg-slate-200/70 p-3 md:p-5 border border-slate-300/60 shadow-inner">
+                <div id="exportStage" class="mx-auto rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+                    <!-- 動態渲染單一班部對外對帳單 -->
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- 內部稽核與未分類歸戶彈窗 -->
+    <div id="auditModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-white rounded-3xl max-w-4xl w-full max-h-[88vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
+            <div class="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+                <div>
+                    <h3 class="text-lg font-black">🔒 內部稽核報告（僅內部核對，絕不匯出至班部 PNG）</h3>
+                    <p class="text-xs text-slate-300 font-medium mt-0.5">資料守恆勾稽 ＋ 跨時段預設時間（13:30-15:00）檢核 ＋ 未分類課程歸戶</p>
+                </div>
+                <button onclick="closeAuditModal()" class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white text-xl font-bold flex items-center justify-center">&times;</button>
+            </div>
+            <div id="auditModalBody" class="p-6 overflow-y-auto space-y-6 text-sm"></div>
+        </div>
+    </div>
+
+    <!-- 批次打包進度遮罩 -->
+    <div id="progressOverlay" class="hidden fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-white rounded-3xl p-8 max-w-sm w-full text-center shadow-2xl space-y-4">
+            <div class="text-4xl animate-bounce">📸</div>
+            <h3 class="text-lg font-black text-slate-800" id="progressTitle">正在生成高清 PNG...</h3>
+            <p class="text-xs font-bold text-slate-500 tabular-nums" id="progressDetail">請勿關閉視窗</p>
+            <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                <div id="progressBar" class="h-full bg-indigo-600 transition-all duration-200" style="width: 0%"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast 提示 -->
+    <div id="toast" class="hidden fixed bottom-6 right-6 z-[70] px-5 py-3 rounded-2xl bg-slate-900 text-white text-xs font-black shadow-xl"></div>
+
+    <script>
+        // ================= 狀態與學期主檔設定 =================
+        const STORAGE_ALIAS_KEY = 'chiu_branch_display_aliases_v1';
+        const STORAGE_CUSTOM_MAP_KEY = 'chiu_branch_custom_course_map_v1';
+
+        let allActiveClasses = [];
+        let auditStats = { totalRaw: 0, cancelled: 0, activeLeave: 0, activeClass: 0, anomalies: [], unclassified: [] };
+        let targetYear = 2027;
+        let targetMonth = 1;
+        let targetMonthStr = '2027-01';
+
+        let branchGroups = [];      // 排序後的班部物件陣列
+        let visibleBranches = [];   // 經搜尋/隱藏篩選後的班部陣列
+        let currentBranchKey = null;
+        let currentWeekday = '全部';
+        let currentLayoutMode = 'both'; // 'both' | 'calendar' | 'table'
+
+        const BRAND_ORDER = {
+            '柳吟': 1, '未來領袖': 2, '待確認（疑領袖本部）': 3, '坮大': 4,
+            '新竹知言': 5, '新竹風閣': 6, '新莊友誠': 7, '三重碩晟': 8,
+            '桂冠': 9, '三峽（待補班名）': 10, '線上學院（自有）': 11, '自訂班部': 12, '未分類': 99
+        };
+        const BLOCK_ORDER = { '上午': 0, '下午': 1, '晚上': 2 };
+        const WEEKDAYS_LIST = ['週一', '週二', '週三', '週四', '週五', '週六', '週日'];
+        const JS_DAY_TO_TW = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
+        const GRADE_ORDER = {
+            '小六升國一': 1, '國七': 2, '國八': 3, '國八／國九合班': 4,
+            '國九': 5, '高一': 6, '高二': 7, '高三': 8, '未標年級': 9
+        };
+
+        function loadJsonStorage(key) {
+            try { return JSON.parse(localStorage.getItem(key) || '{}'); }
+            catch { return {}; }
+        }
+        function saveJsonStorage(key, obj) {
+            try { localStorage.setItem(key, JSON.stringify(obj)); } catch {}
+        }
+
+        function getDisplayName(branchKey) {
+            const aliases = loadJsonStorage(STORAGE_ALIAS_KEY);
+            return aliases[branchKey] || branchKey;
+        }
+
+        function showToast(msg) {
+            const el = document.getElementById('toast');
+            el.textContent = msg;
+            el.classList.remove('hidden');
+            clearTimeout(window._toastTimer);
+            window._toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+        }
+
+        // ================= 課程語意拆解引擎（對應 tr.py） =================
+        function parseCourse(rawName) {
+            const s = String(rawName || '').trim();
+            const customMap = loadJsonStorage(STORAGE_CUSTOM_MAP_KEY);
+
+            let brand = '', branch = '';
+            if (customMap[s]) {
+                brand = '自訂班部';
+                branch = customMap[s];
+            } else if (s.includes('柳吟復興')) { brand = '柳吟'; branch = '柳吟－復興'; }
+            else if (s.includes('柳吟敦化')) { brand = '柳吟'; branch = '柳吟－敦化'; }
+            else if (s.includes('柳吟板橋')) { brand = '柳吟'; branch = '柳吟－板橋'; }
+            else if (s.includes('柳吟中正')) { brand = '柳吟'; branch = '柳吟－中正／站前合班'; }
+            else if (s.includes('柳吟站前')) { brand = '柳吟'; branch = '柳吟－站前'; }
+            else if (s.includes('柳吟永和/和平') || s.includes('柳吟永和／和平')) { brand = '柳吟'; branch = '柳吟－永和／和平合班'; }
+            else if (s.includes('領袖本部') || s.includes('未來領袖 本部')) { brand = '未來領袖'; branch = '未來領袖－本部'; }
+            else if (s.includes('崇林')) { brand = '未來領袖'; branch = '未來領袖－崇林'; }
+            else if (s.includes('領袖科技')) { brand = '未來領袖'; branch = '未來領袖－科技'; }
+            else if (s.startsWith('本部')) { brand = '待確認（疑領袖本部）'; branch = '本部（待確認歸屬）'; }
+            else if (s.includes('坮大藝文')) { brand = '坮大'; branch = '坮大－藝文'; }
+            else if (s.includes('坮大同德')) { brand = '坮大'; branch = '坮大－同德'; }
+            else if (s.includes('坮大市府')) { brand = '坮大'; branch = '坮大－市府'; }
+            else if (s.includes('坮大慈文')) { brand = '坮大'; branch = '坮大－慈文'; }
+            else if (s.includes('桃園坮大')) { brand = '坮大'; branch = '桃園坮大（待確認分校）'; }
+            else if (s.includes('知言')) { brand = '新竹知言'; branch = '新竹知言'; }
+            else if (s.includes('風閣')) { brand = '新竹風閣'; branch = '新竹風閣'; }
+            else if (s.includes('友誠')) { brand = '新莊友誠'; branch = '新莊友誠'; }
+            else if (s.includes('碩晟')) { brand = '三重碩晟'; branch = '三重碩晟'; }
+            else if (s.includes('桂冠')) { brand = '桂冠'; branch = '桂冠'; }
+            else if (s.includes('三峽')) { brand = '三峽（待補班名）'; branch = '三峽（待補班名）'; }
+            else if (s.includes('線上')) { brand = '線上學院（自有）'; branch = '線上學院（自有）'; }
+            else { brand = '未分類'; branch = `未分類｜${s}`; }
+
+            let grade = '未標年級';
+            if (s.includes('小六升國一')) grade = '小六升國一';
+            else if (s.includes('國九／國八') || s.includes('國八／國九') || s.includes('國九/國八')) grade = '國八／國九合班';
+            else if (s.includes('國九') || s.includes('國三')) grade = '國九';
+            else if (s.includes('國八') || s.includes('國二')) grade = '國八';
+            else if (s.includes('國七') || s.includes('國一')) grade = '國七';
+            else if (s.includes('高三')) grade = '高三';
+            else if (s.includes('高二')) grade = '高二';
+            else if (s.includes('高一')) grade = '高一';
+
+            const tags = [];
+            if (s.includes('寒訓')) tags.push('寒訓');
+            if (s.includes('段複')) tags.push('段複');
+            if (s.includes('秀課')) tags.push('秀課');
+            if (s.includes('輔導')) tags.push('輔導');
+            if (s.includes('（前）') || s.includes('（後）')) tags.push('前中正／後站前');
+            const tag = tags.length ? tags.join('、') : '常態課';
+
+            return { brand, branch, grade, tag };
+        }
+
+        function calcHours(startStr, endStr, fallbackVal) {
+            if (fallbackVal !== undefined && fallbackVal !== null && String(fallbackVal).trim() !== '') {
+                const n = parseFloat(fallbackVal);
+                if (!isNaN(n) && n > 0) return Math.round(n * 10) / 10;
+            }
+            if (startStr && endStr && startStr.includes(':') && endStr.includes(':')) {
+                const [sh, sm] = startStr.split(':').map(Number);
+                const [eh, em] = endStr.split(':').map(Number);
+                const h = (eh + em / 60) - (sh + sm / 60);
+                if (!isNaN(h) && h > 0) return Math.round(h * 10) / 10;
+            }
+            return 0;
+        }
+
+        function getWeekdayFromDate(dateStr, rawWeekday) {
+            if (rawWeekday && WEEKDAYS_LIST.includes(String(rawWeekday).trim())) {
+                return String(rawWeekday).trim();
+            }
+            const parts = String(dateStr || '').split('-').map(Number);
+            if (parts.length === 3) {
+                const d = new Date(parts[0], parts[1] - 1, parts[2]);
+                return JS_DAY_TO_TW[d.getDay()];
+            }
+            return '';
+        }
+
+        // ================= 檔案匯入與拖放 =================
+        function handleDragOver(e) {
+            e.preventDefault();
+            document.getElementById('dropZone').classList.add('border-indigo-600', 'bg-indigo-50/40');
+        }
+        function handleDragLeave(e) {
+            e.preventDefault();
+            document.getElementById('dropZone').classList.remove('border-indigo-600', 'bg-indigo-50/40');
+        }
+        function handleDrop(e) {
+            e.preventDefault();
+            handleDragLeave(e);
+            const file = e.dataTransfer.files[0];
+            if (file) parseCsvFile(file);
+        }
+        function handleFileSelect(e) {
+            const file = e.target.files[0];
+            if (file) parseCsvFile(file);
+            e.target.value = '';
+        }
+
+        let lastRawCsvRows = [];
+
+        function parseCsvFile(file) {
+            Papa.parse(file, {
+                header: true,
+                skipEmptyLines: true,
+                complete: function(results) {
+                    if (!results.data || results.data.length === 0) {
+                        alert('CSV 檔案沒有資料，請確認檔案是否正確。');
+                        return;
+                    }
+                    // 檢查必要欄位
+                    const sample = results.data[0];
+                    const hasDate = ('排班日期' in sample);
+                    const hasCourse = ('課程名稱/假別' in sample);
+                    if (!hasDate || !hasCourse) {
+                        alert('欄位格式不符：請匯入系統產出的「排班月報表_YYYY-MM.csv」。');
+                        return;
+                    }
+                    lastRawCsvRows = results.data;
+                    processRows(lastRawCsvRows);
+                },
+                error: function(err) {
+                    alert('CSV 讀取失敗：' + err.message);
+                }
+            });
+        }
+
+        function processRows(rows) {
+            let totalRaw = 0, cancelled = 0, activeLeave = 0;
+            const parsedActive = [];
+            const anomalies = [];
+            const unclassifiedSet = new Set();
+
+            rows.forEach(r => {
+                const dateStr = String(r['排班日期'] || '').trim();
+                if (!dateStr) return;
+                totalRaw++;
+
+                const status = String(r['最新狀態'] || '生效中').trim();
+                const type = String(r['資料類型'] || '排課').trim();
+
+                if (status !== '生效中') { cancelled++; return; }
+                if (type !== '排課') { activeLeave++; return; }
+
+                const block = String(r['時段區塊'] || '').trim();
+                const teacher = String(r['教師姓名'] || '').trim();
+                const startT = String(r['開始時間'] || '').trim();
+                const endT = String(r['結束時間'] || '').trim();
+                const rawCourse = String(r['課程名稱/假別'] || '').trim();
+                const weekday = getWeekdayFromDate(dateStr, r['星期']);
+                const hours = calcHours(startT, endT, r['授課時數']);
+                const timeRange = `${startT}-${endT}`;
+
+                const { brand, branch, grade, tag } = parseCourse(rawCourse);
+                if (brand === '未分類') unclassifiedSet.add(rawCourse);
+
+                let anomalyType = 'normal'; // 'normal' | 'cross_block' | 'afternoon_default'
+                if (timeRange === '13:30-15:00') {
+                    if (block === '上午' || block === '晚上') anomalyType = 'cross_block';
+                    else if (block === '下午') anomalyType = 'afternoon_default';
+                }
+
+                const item = {
+                    date: dateStr,
+                    dayNum: parseInt(dateStr.split('-')[2], 10),
+                    weekday,
+                    block,
+                    teacher,
+                    startT,
+                    endT,
+                    timeRange,
+                    hours,
+                    rawCourse,
+                    brand,
+                    branch,
+                    grade,
+                    tag,
+                    anomalyType
+                };
+
+                parsedActive.push(item);
+                if (anomalyType === 'cross_block') anomalies.push(item);
+            });
+
+            if (parsedActive.length === 0) {
+                alert('此 CSV 篩選後沒有任何「生效中」的「排課」資料。');
+                return;
+            }
+
+            // 自動偵測目標年月（取筆數最多的 YYYY-MM）
+            const ymCount = {};
+            parsedActive.forEach(x => {
+                const ym = x.date.slice(0, 7);
+                ymCount[ym] = (ymCount[ym] || 0) + 1;
+            });
+            targetMonthStr = Object.entries(ymCount).sort((a, b) => b[1] - a[1])[0][0];
+            const [ty, tm] = targetMonthStr.split('-').map(Number);
+            targetYear = ty;
+            targetMonth = tm;
+
+            // 排序所有有效課務
+            parsedActive.sort((a, b) => {
+                if (a.date !== b.date) return a.date.localeCompare(b.date);
+                const ba = BLOCK_ORDER[a.block] ?? 9;
+                const bb = BLOCK_ORDER[b.block] ?? 9;
+                if (ba !== bb) return ba - bb;
+                if (a.startT !== b.startT) return a.startT.localeCompare(b.startT);
+                return a.teacher.localeCompare(b.teacher, 'zh-TW');
+            });
+
+            allActiveClasses = parsedActive;
+            auditStats = {
+                totalRaw,
+                cancelled,
+                activeLeave,
+                activeClass: parsedActive.length,
+                anomalies,
+                unclassified: Array.from(unclassifiedSet)
+            };
+
+            // 依班部分組
+            const map = new Map();
+            parsedActive.forEach(item => {
+                if (!map.has(item.branch)) {
+                    map.set(item.branch, {
+                        key: item.branch,
+                        brand: item.brand,
+                        items: [],
+                        totalHours: 0,
+                        crossBlockCount: 0,
+                        teachers: new Set()
+                    });
+                }
+                const g = map.get(item.branch);
+                g.items.push(item);
+                g.totalHours = Math.round((g.totalHours + item.hours) * 10) / 10;
+                if (item.anomalyType === 'cross_block') g.crossBlockCount++;
+                g.teachers.add(item.teacher);
+            });
+
+            branchGroups = Array.from(map.values()).sort((a, b) => {
+                const ba = BRAND_ORDER[a.brand] ?? 50;
+                const bb = BRAND_ORDER[b.brand] ?? 50;
+                if (ba !== bb) return ba - bb;
+                return a.key.localeCompare(b.key, 'zh-TW');
+            });
+
+            // 切換至工作區
+            document.getElementById('emptyState').classList.add('hidden');
+            document.getElementById('workspace').classList.remove('hidden');
+            document.getElementById('btnAuditModal').classList.remove('hidden');
+            document.getElementById('btnBatchZip').classList.remove('hidden');
+
+            const badge = document.getElementById('loadedMonthBadge');
+            badge.textContent = `${targetYear} 年 ${String(targetMonth).padStart(2, '0')} 月`;
+            badge.classList.remove('hidden');
+
+            const totalHrs = parsedActive.reduce((acc, x) => acc + x.hours, 0);
+            document.getElementById('statActiveCount').textContent = parsedActive.length;
+            document.getElementById('statTotalHours').textContent = totalHrs.toFixed(1);
+            document.getElementById('auditWarnCount').textContent = anomalies.length + auditStats.unclassified.length;
+
+            // 保持或預設選第一間班部
+            if (!currentBranchKey || !map.has(currentBranchKey)) {
+                currentBranchKey = branchGroups[0].key;
+            }
+            currentWeekday = '全部';
+
+            setLayoutMode(currentLayoutMode);
+            renderBranchList();
+            renderStage();
+            showToast(`✅ 裝填完成！共 ${branchGroups.length} 間班部、${parsedActive.length} 堂有效排課`);
+        }
+
+        // ================= 左側班部彈夾清單 =================
+        function renderBranchList() {
+            const q = document.getElementById('branchSearch').value.trim().toLowerCase();
+            const hideOnline = document.getElementById('hideOnlineCheck').checked;
+
+            visibleBranches = branchGroups.filter(g => {
+                if (hideOnline && g.brand === '線上學院（自有）') return false;
+                if (!q) return true;
+                const disp = getDisplayName(g.key).toLowerCase();
+                const matchTeachers = Array.from(g.teachers).some(t => t.toLowerCase().includes(q));
+                return disp.includes(q) || g.key.toLowerCase().includes(q) || g.brand.toLowerCase().includes(q) || matchTeachers;
+            });
+
+            document.getElementById('branchTotalBadge').textContent = `${visibleBranches.length} 間`;
+
+            const container = document.getElementById('branchListContainer');
+            if (visibleBranches.length === 0) {
+                container.innerHTML = `<div class="p-6 text-center text-xs font-bold text-slate-400">找不到符合條件的班部</div>`;
+                return;
+            }
+
+            if (!visibleBranches.some(g => g.key === currentBranchKey)) {
+                currentBranchKey = visibleBranches[0].key;
+                currentWeekday = '全部';
+                renderStage();
+            }
+
+            container.innerHTML = visibleBranches.map(g => {
+                const isActive = (g.key === currentBranchKey);
+                const dispName = getDisplayName(g.key);
+                const warnDot = g.crossBlockCount > 0
+                    ? `<span title="內部提醒：含 ${g.crossBlockCount} 筆跨時段 13:30-15:00" class="w-2 h-2 rounded-full bg-amber-400 inline-block shrink-0"></span>`
+                    : '';
+
+                return `
+                    <button onclick="selectBranch('${escapeHtmlAttr(g.key)}')"
+                            class="w-full text-left px-3 py-2.5 rounded-xl border transition-all flex items-center justify-between gap-2 ${isActive ? 'branch-item-active border-transparent' : 'bg-white/80 hover:bg-white border-slate-200/70 text-slate-800'}">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-1.5">
+                                ${warnDot}
+                                <span class="text-xs font-black truncate">${escapeHtml(dispName)}</span>
+                            </div>
+                            <div class="sub-meta text-[10px] font-bold text-slate-400 mt-0.5 truncate">
+                                ${escapeHtml(g.brand)} ・ ${g.items.length} 堂
+                            </div>
+                        </div>
+                        <span class="hrs-pill shrink-0 px-2 py-0.5 rounded-lg text-[11px] font-black tabular-nums bg-indigo-50 text-indigo-700 border border-indigo-100">
+                            ${g.totalHours.toFixed(1)}h
+                        </span>
+                    </button>
+                `;
+            }).join('');
+
+            updateMagazinePosition();
+        }
+
+        function updateMagazinePosition() {
+            const idx = visibleBranches.findIndex(g => g.key === currentBranchKey);
+            const el = document.getElementById('magazinePosition');
+            el.textContent = idx >= 0 ? `${idx + 1} / ${visibleBranches.length}` : `0 / 0`;
+        }
+
+        function selectBranch(branchKey) {
+            currentBranchKey = branchKey;
+            currentWeekday = '全部';
+            renderBranchList();
+            renderStage();
+        }
+
+        function stepBranch(delta) {
+            if (visibleBranches.length === 0) return;
+            const idx = visibleBranches.findIndex(g => g.key === currentBranchKey);
+            const nextIdx = (idx + delta + visibleBranches.length) % visibleBranches.length;
+            selectBranch(visibleBranches[nextIdx].key);
+        }
+
+        function renameCurrentBranch() {
+            if (!currentBranchKey) return;
+            const currentDisp = getDisplayName(currentBranchKey);
+            const input = prompt(`修改「${currentBranchKey}」對外顯示的班部抬頭名稱：\n（清空可恢復預設名稱）`, currentDisp);
+            if (input === null) return;
+            const aliases = loadJsonStorage(STORAGE_ALIAS_KEY);
+            if (input.trim() === '' || input.trim() === currentBranchKey) {
+                delete aliases[currentBranchKey];
+            } else {
+                aliases[currentBranchKey] = input.trim();
+            }
+            saveJsonStorage(STORAGE_ALIAS_KEY, aliases);
+            renderBranchList();
+            renderStage();
+            showToast('✅ 已更新對外班部抬頭名稱');
+        }
+
+        function setLayoutMode(mode) {
+            currentLayoutMode = mode;
+            const map = { both: 'modeBoth', calendar: 'modeCalendar', table: 'modeTable' };
+            Object.entries(map).forEach(([k, id]) => {
+                const btn = document.getElementById(id);
+                if (k === mode) {
+                    btn.className = 'px-3 py-1.5 rounded-lg text-xs font-black bg-slate-900 text-white shadow-xs transition';
+                } else {
+                    btn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold text-slate-500 hover:text-slate-800 transition';
+                }
+            });
+            if (currentBranchKey) renderStage();
+        }
+
+        function setWeekdayFilter(wk) {
+            currentWeekday = wk;
+            renderStage();
+        }
+
+        // ================= 渲染對外 PNG 舞台（純淨脫敏） =================
+        function getFilteredBranchData(branchKey, weekdayFilter) {
+            const group = branchGroups.find(g => g.key === branchKey);
+            if (!group) return null;
+            const items = weekdayFilter === '全部'
+                ? group.items
+                : group.items.filter(x => x.weekday === weekdayFilter);
+            const totalHours = Math.round(items.reduce((s, x) => s + x.hours, 0) * 10) / 10;
+
+            // 師資時數小計
+            const tMap = new Map();
+            items.forEach(x => {
+                if (!tMap.has(x.teacher)) tMap.set(x.teacher, { name: x.teacher, count: 0, hours: 0 });
+                const o = tMap.get(x.teacher);
+                o.count++;
+                o.hours = Math.round((o.hours + x.hours) * 10) / 10;
+            });
+            const teacherBreakdown = Array.from(tMap.values()).sort((a, b) => b.hours - a.hours);
+
+            return { group, items, totalHours, teacherBreakdown };
+        }
+
+        function renderWeekdayBar(group) {
+            const bar = document.getElementById('weekdayFilterBar');
+            const activeWks = new Set(group.items.map(x => x.weekday));
+            const opts = ['全部', ...WEEKDAYS_LIST];
+            bar.innerHTML = opts.map(wk => {
+                const isSel = (currentWeekday === wk);
+                const hasData = (wk === '全部' || activeWks.has(wk));
+                if (isSel) {
+                    return `<button onclick="setWeekdayFilter('${wk}')" class="px-2.5 py-1 rounded-lg text-[11px] font-black bg-indigo-600 text-white shadow-xs">${wk}</button>`;
+                }
+                if (hasData) {
+                    return `<button onclick="setWeekdayFilter('${wk}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200/70">${wk}</button>`;
+                }
+                return `<button disabled class="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-50 text-slate-300 cursor-not-allowed">${wk}</button>`;
+            }).join('');
+        }
+
+        function renderStage(overrideBranchKey = null, overrideWeekday = null) {
+            const bKey = overrideBranchKey || currentBranchKey;
+            const wkFilter = overrideWeekday || currentWeekday;
+            const data = getFilteredBranchData(bKey, wkFilter);
+            if (!data) return;
+
+            const { group, items, totalHours, teacherBreakdown } = data;
+            const displayName = getDisplayName(group.key);
+
+            if (!overrideBranchKey) {
+                renderWeekdayBar(group);
+                // 僅操作者可見的異常提醒列
+                const anomalyBanner = document.getElementById('branchAnomalyBanner');
+                const crossItems = items.filter(x => x.anomalyType === 'cross_block');
+                if (crossItems.length > 0) {
+                    document.getElementById('branchAnomalyText').textContent =
+                        `⚠️ 內部提醒：本班部有 ${crossItems.length} 筆「上午／晚上卻顯示預設 13:30-15:00」（此紅黃提醒僅您可見，不會印在對外 PNG 上）`;
+                    anomalyBanner.classList.remove('hidden');
+                } else {
+                    anomalyBanner.classList.add('hidden');
+                }
+            }
+
+            const scopeTag = wkFilter === '全部' ? '' : `（${wkFilter}班）`;
+            const monthLabel = `${targetYear} 年 ${String(targetMonth).padStart(2, '0')} 月`;
+
+            // 師資小計膠囊（高對比純色，html2canvas 渲染最俐落）
+            const teacherPillsHtml = teacherBreakdown.map(t => `
+                <div style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:8px;background:#f8fafc;border:1px solid #cbd5e1;font-size:13px;font-weight:700;color:#1e293b;">
+                    <span>${escapeHtml(t.name)}</span>
+                    <span style="color:#4338ca;font-weight:900;" class="tabular-nums">${t.hours.toFixed(1)} hr</span>
+                    <span style="color:#64748b;font-size:11px;font-weight:600;" class="tabular-nums">(${t.count}堂)</span>
+                </div>
+            `).join('');
+
+            // 組裝月曆 HTML
+            const calendarHtml = (currentLayoutMode === 'both' || currentLayoutMode === 'calendar')
+                ? buildCalendarSection(items)
+                : '';
+
+            // 組裝明細對帳表 HTML
+            const tableHtml = (currentLayoutMode === 'both' || currentLayoutMode === 'table')
+                ? buildTableSection(items, displayName, totalHours)
+                : '';
+
+            const stage = document.getElementById('exportStage');
+            stage.innerHTML = `
+                <!-- 頂部深藍高質感抬頭 -->
+                <div style="background:#0f172a;color:#ffffff;padding:28px 34px 24px 34px;">
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;">
+                        <div>
+                            <div style="font-size:12px;font-weight:800;letter-spacing:0.14em;color:#a5b4fc;text-transform:uppercase;margin-bottom:6px;">
+                                邱小民社會團隊 ｜ 授課師資暨月度時數對帳單
+                            </div>
+                            <div style="font-size:28px;font-weight:900;line-height:1.25;color:#ffffff;">
+                                ${escapeHtml(displayName)}${escapeHtml(scopeTag)}
+                            </div>
+                        </div>
+                        <div style="text-align:right;flex-shrink:0;">
+                            <div style="display:inline-block;padding:6px 14px;border-radius:10px;background:#312e81;border:1px solid #4f46e5;font-size:15px;font-weight:900;color:#e0e7ff;" class="tabular-nums">
+                                ${monthLabel}
+                            </div>
+                            <div style="font-size:11px;color:#94a3b8;font-weight:600;margin-top:8px;">
+                                計費基準：0.5 hr ｜ 唯讀確認單
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 核心 KPI 對帳看板 -->
+                <div style="padding:20px 34px;background:#f8fafc;border-bottom:1px solid #e2e8f0;">
+                    <div style="display:grid;grid-template-columns:180px 210px 1fr;gap:14px;align-items:stretch;">
+                        <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;">
+                            <div style="font-size:11px;font-weight:800;color:#64748b;letter-spacing:0.06em;">本月總堂數</div>
+                            <div style="font-size:28px;font-weight:900;color:#0f172a;margin-top:4px;line-height:1.1;" class="tabular-nums">
+                                ${items.length} <span style="font-size:14px;font-weight:700;color:#64748b;">堂</span>
+                            </div>
+                        </div>
+                        <div style="background:#eef2ff;border:1px solid #c7d2fe;border-radius:12px;padding:14px 16px;">
+                            <div style="font-size:11px;font-weight:800;color:#4338ca;letter-spacing:0.06em;">本月總授課時數</div>
+                            <div style="font-size:28px;font-weight:900;color:#3730a3;margin-top:4px;line-height:1.1;" class="tabular-nums">
+                                ${totalHours.toFixed(1)} <span style="font-size:14px;font-weight:800;color:#4f46e5;">hr</span>
+                            </div>
+                        </div>
+                        <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 16px;display:flex;flex-direction:column;justify-content:center;">
+                            <div style="font-size:11px;font-weight:800;color:#64748b;letter-spacing:0.06em;margin-bottom:8px;">授課師資時數小計</div>
+                            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                                ${teacherPillsHtml || '<span style="font-size:12px;color:#94a3b8;">無排課資料</span>'}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 主內容區 -->
+                <div style="padding:24px 34px 28px 34px;background:#ffffff;">
+                    ${calendarHtml}
+                    ${tableHtml}
+
+                    <!-- 頁尾確認註記 -->
+                    <div style="margin-top:22px;padding-top:14px;border-top:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#64748b;font-weight:600;">
+                        <span>📌 本表僅列示【${escapeHtml(displayName)}】當月正式生效排課，如有調課異動請聯繫課務窗口更新。</span>
+                        <span class="tabular-nums">製表月份：${targetMonthStr}</span>
+                    </div>
+                </div>
+            `;
+        }
+
+        function buildCalendarSection(items) {
+            const byDay = new Map();
+            items.forEach(item => {
+                if (!byDay.has(item.dayNum)) byDay.set(item.dayNum, []);
+                byDay.get(item.dayNum).push(item);
+            });
+
+            const rawFirstDay = new Date(targetYear, targetMonth - 1, 1).getDay(); // 0=日..6=六
+            const firstOffset = (rawFirstDay === 0) ? 6 : rawFirstDay - 1;        // 週一=0..週日=6
+            const daysInMonth = new Date(targetYear, targetMonth, 0).getDate();
+
+            const cells = [];
+            for (let i = 0; i < firstOffset; i++) {
+                cells.push(`<div style="min-height:92px;background:#f8fafc;border:1px dashed #e2e8f0;border-radius:10px;"></div>`);
+            }
+
+            for (let d = 1; d <= daysInMonth; d++) {
+                const dayItems = byDay.get(d) || [];
+                const hasClass = dayItems.length > 0;
+                const cellBg = hasClass ? '#ffffff' : '#f8fafc';
+                const cellBorder = hasClass ? '1.5px solid #c7d2fe' : '1px solid #e2e8f0';
+
+                const cardsHtml = dayItems.map(c => {
+                    const gradeLabel = c.grade === '未標年級' ? '' : c.grade;
+                    const tagLabel = c.tag === '常態課' ? '' : `·${c.tag}`;
+                    const subLabel = `${gradeLabel}${tagLabel}`;
+                    return `
+                        <div style="background:#eef2ff;border-left:3px solid #4338ca;border-radius:6px;padding:5px 6px;margin-top:5px;">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                                <span style="font-size:12px;font-weight:900;color:#0f172a;">${escapeHtml(c.teacher)}</span>
+                                <span style="font-size:10px;font-weight:800;color:#4338ca;background:#ffffff;padding:1px 4px;border-radius:4px;" class="tabular-nums">${c.hours.toFixed(1)}h</span>
+                            </div>
+                            <div style="font-size:10px;font-weight:700;color:#334155;margin-top:2px;" class="tabular-nums">${escapeHtml(c.timeRange)}</div>
+                            ${subLabel ? `<div style="font-size:10px;font-weight:700;color:#4f46e5;margin-top:1px;">${escapeHtml(subLabel)}</div>` : ''}
+                        </div>
+                    `;
+                }).join('');
+
+                const dayHeaderColor = hasClass ? '#3730a3' : '#94a3b8';
+                cells.push(`
+                    <div style="min-height:92px;background:${cellBg};border:${cellBorder};border-radius:10px;padding:7px 7px 8px 7px;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;">
+                            <span style="font-size:13px;font-weight:900;color:${dayHeaderColor};" class="tabular-nums">${d}</span>
+                            ${hasClass ? `<span style="font-size:10px;font-weight:800;color:#6366f1;" class="tabular-nums">${dayItems.length}堂</span>` : ''}
+                        </div>
+                        ${cardsHtml}
+                    </div>
+                `);
+            }
+
+            // 補齊最後一週空格
+            const remainder = cells.length % 7;
+            if (remainder !== 0) {
+                for (let i = 0; i < 7 - remainder; i++) {
+                    cells.push(`<div style="min-height:92px;background:#f8fafc;border:1px dashed #e2e8f0;border-radius:10px;"></div>`);
+                }
+            }
+
+            const wkHeaders = WEEKDAYS_LIST.map((w, idx) => {
+                const col = idx === 5 ? '#4338ca' : (idx === 6 ? '#be123c' : '#475569');
+                return `<div style="text-align:center;font-size:12px;font-weight:900;color:${col};padding:6px 0;">${w}</div>`;
+            }).join('');
+
+            return `
+                <div style="margin-bottom:${currentLayoutMode === 'both' ? '26px' : '0'};">
+                    <div style="font-size:14px;font-weight:900;color:#0f172a;margin-bottom:10px;display:flex;align-items:center;gap:6px;">
+                        <span>📅 整月排課月曆總覽</span>
+                    </div>
+                    <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-bottom:4px;background:#f1f5f9;border-radius:8px;">
+                        ${wkHeaders}
+                    </div>
+                    <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:6px;">
+                        ${cells.join('')}
+                    </div>
+                </div>
+            `;
+        }
+
+        function buildTableSection(items, displayName, totalHours) {
+            const rowsHtml = items.map((c, idx) => {
+                const bg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+                return `
+                    <tr style="background:${bg};border-bottom:1px solid #e2e8f0;">
+                        <td style="padding:10px 8px;text-align:center;font-size:12px;font-weight:700;color:#64748b;" class="tabular-nums">${idx + 1}</td>
+                        <td style="padding:10px 10px;text-align:center;font-size:13px;font-weight:800;color:#0f172a;" class="tabular-nums">${escapeHtml(c.date)}</td>
+                        <td style="padding:10px 8px;text-align:center;font-size:12px;font-weight:800;color:#475569;">${escapeHtml(c.weekday)}</td>
+                        <td style="padding:10px 8px;text-align:center;font-size:12px;font-weight:700;color:#64748b;">${escapeHtml(c.block)}</td>
+                        <td style="padding:10px 10px;text-align:center;font-size:13px;font-weight:800;color:#1e293b;" class="tabular-nums">${escapeHtml(c.timeRange)}</td>
+                        <td style="padding:10px 10px;text-align:center;font-size:14px;font-weight:900;color:#0f172a;">${escapeHtml(c.teacher)}</td>
+                        <td style="padding:10px 10px;text-align:center;font-size:12px;font-weight:700;color:#334155;">${escapeHtml(c.grade)}</td>
+                        <td style="padding:10px 10px;text-align:left;font-size:12px;font-weight:600;color:#475569;">${escapeHtml(c.tag)}</td>
+                        <td style="padding:10px 12px;text-align:right;font-size:14px;font-weight:900;color:#3730a3;" class="tabular-nums">${c.hours.toFixed(1)} hr</td>
+                    </tr>
+                `;
+            }).join('');
+
+            return `
+                <div>
+                    <div style="font-size:14px;font-weight:900;color:#0f172a;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;">
+                        <span>📋 逐日授課暨時數對帳明細</span>
+                        <span style="font-size:11px;font-weight:700;color:#64748b;">單位：0.5 小時 (hr)</span>
+                    </div>
+                    <table style="width:100%;border-collapse:collapse;border:1px solid #cbd5e1;border-radius:10px;overflow:hidden;">
+                        <thead>
+                            <tr style="background:#1e293b;color:#ffffff;">
+                                <th style="padding:10px 8px;text-align:center;font-size:12px;font-weight:800;width:48px;">序號</th>
+                                <th style="padding:10px 10px;text-align:center;font-size:12px;font-weight:800;width:112px;">上課日期</th>
+                                <th style="padding:10px 8px;text-align:center;font-size:12px;font-weight:800;width:58px;">星期</th>
+                                <th style="padding:10px 8px;text-align:center;font-size:12px;font-weight:800;width:58px;">時段</th>
+                                <th style="padding:10px 10px;text-align:center;font-size:12px;font-weight:800;width:124px;">起迄時間</th>
+                                <th style="padding:10px 10px;text-align:center;font-size:12px;font-weight:800;width:100px;">授課老師</th>
+                                <th style="padding:10px 10px;text-align:center;font-size:12px;font-weight:800;width:112px;">年級／班別</th>
+                                <th style="padding:10px 10px;text-align:left;font-size:12px;font-weight:800;">備註</th>
+                                <th style="padding:10px 12px;text-align:right;font-size:12px;font-weight:800;width:96px;">授課時數</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${rowsHtml}
+                        </tbody>
+                        <tfoot>
+                            <tr style="background:#e0e7ff;border-top:2px solid #3730a3;">
+                                <td colspan="8" style="padding:12px 14px;text-align:right;font-size:14px;font-weight:900;color:#1e1b4b;">
+                                    【${escapeHtml(displayName)}】本月合計（共 ${items.length} 堂）
+                                </td>
+                                <td style="padding:12px 12px;text-align:right;font-size:16px;font-weight:900;color:#312e81;" class="tabular-nums">
+                                    ${totalHours.toFixed(1)} hr
+                                </td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+            `;
+        }
+
+        // ================= 高清 PNG 下載（單張 ＋ 全班部批次 ZIP） =================
+        function sanitizeFilename(name) {
+            return String(name).replace(/[\\/:*?"<>|]/g, '_');
+        }
+
+        async function captureStageToBlob() {
+            const stage = document.getElementById('exportStage');
+            const canvas = await html2canvas(stage, {
+                scale: 2.5,
+                backgroundColor: '#ffffff',
+                useCORS: true,
+                logging: false,
+                windowWidth: 1020
+            });
+            return new Promise(resolve => canvas.toBlob(blob => resolve(blob), 'image/png', 1.0));
+        }
+
+        async function downloadCurrentPng() {
+            if (!currentBranchKey) return;
+            const btn = document.getElementById('btnDownloadPng');
+            const origText = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = '⏳ 正在出圖...';
+
+            try {
+                const blob = await captureStageToBlob();
+                const dispName = getDisplayName(currentBranchKey);
+                const wkSuffix = currentWeekday === '全部' ? '' : `_${currentWeekday}`;
+                const fileName = `${targetMonthStr}_${sanitizeFilename(dispName)}${wkSuffix}_排課對帳單.png`;
+
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = fileName;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+
+                showToast(`📸 已下載：${fileName}`);
+            } catch (err) {
+                console.error(err);
+                alert('產生 PNG 失敗：' + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = origText;
+            }
+        }
+
+        async function exportAllBranchesZip() {
+            if (visibleBranches.length === 0) return;
+            if (!confirm(`即將一口氣產出目前清單內共 ${visibleBranches.length} 間班部的高清 PNG 並打包成 ZIP，確定開始？`)) return;
+
+            const overlay = document.getElementById('progressOverlay');
+            const pTitle = document.getElementById('progressTitle');
+            const pDetail = document.getElementById('progressDetail');
+            const pBar = document.getElementById('progressBar');
+            overlay.classList.remove('hidden');
+
+            const prevBranch = currentBranchKey;
+            const prevWk = currentWeekday;
+            const zip = new JSZip();
+
+            try {
+                for (let i = 0; i < visibleBranches.length; i++) {
+                    const g = visibleBranches[i];
+                    const dispName = getDisplayName(g.key);
+                    pTitle.textContent = `正在出圖 (${i + 1} / ${visibleBranches.length})`;
+                    pDetail.textContent = dispName;
+                    pBar.style.width = `${Math.round(((i + 1) / visibleBranches.length) * 100)}%`;
+
+                    renderStage(g.key, '全部');
+                    // 給瀏覽器一幀重繪
+                    await new Promise(r => setTimeout(r, 60));
+                    const blob = await captureStageToBlob();
+                    zip.file(`${targetMonthStr}_${sanitizeFilename(dispName)}_排課對帳單.png`, blob);
+                }
+
+                pTitle.textContent = '正在壓縮打包 ZIP...';
+                const zipBlob = await zip.generateAsync({ type: 'blob' });
+                const zipName = `${targetMonthStr}_全班部對帳單高清PNG_${visibleBranches.length}間.zip`;
+
+                const url = URL.createObjectURL(zipBlob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = zipName;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+
+                showToast(`✅ 已打包下載 ${visibleBranches.length} 間班部高清 PNG！`);
+            } catch (err) {
+                console.error(err);
+                alert('批次打包失敗：' + err.message);
+            } finally {
+                // 還原原本檢視的班部
+                currentBranchKey = prevBranch;
+                currentWeekday = prevWk;
+                renderStage();
+                overlay.classList.add('hidden');
+            }
+        }
+
+        // ================= 複製 LINE 文字 =================
+        async function copyLineText() {
+            const data = getFilteredBranchData(currentBranchKey, currentWeekday);
+            if (!data) return;
+            const { group, items, totalHours, teacherBreakdown } = data;
+            const dispName = getDisplayName(group.key);
+            const scopeTag = currentWeekday === '全部' ? '' : `（${currentWeekday}）`;
+
+            const lines = [
+                `【${dispName}${scopeTag}】${targetYear} 年 ${String(targetMonth).padStart(2, '0')} 月 授課師資暨時數通知`,
+                `━━━━━━━━━━━━`
+            ];
+            items.forEach(c => {
+                const mmdd = c.date.slice(5).replace('-', '/');
+                const gradeStr = c.grade === '未標年級' ? '' : ` ${c.grade}`;
+                const tagStr = c.tag === '常態課' ? '' : `(${c.tag})`;
+                lines.push(`• ${mmdd}(${c.weekday.replace('週', '')}) ${c.timeRange}｜${c.teacher}老師${gradeStr}${tagStr}（${c.hours.toFixed(1)} hr）`);
+            });
+            lines.push(`━━━━━━━━━━━━`);
+            lines.push(`📌 本月總堂數：${items.length} 堂`);
+            lines.push(`⏱️ 本月總時數：${totalHours.toFixed(1)} hr`);
+            lines.push(`👨‍🏫 師資小計：` + teacherBreakdown.map(t => `${t.name} ${t.hours.toFixed(1)}hr`).join('、'));
+            lines.push(`再請班部窗口確認，如有異動請隨時告知，謝謝！`);
+
+            try {
+                await navigator.clipboard.writeText(lines.join('\n'));
+                showToast('💬 已複製 LINE 通知文案，可直接貼上！');
+            } catch {
+                prompt('請手動全選複製以下文案：', lines.join('\n'));
+            }
+        }
+
+        // ================= 內部稽核與未分類快速歸戶 =================
+        function openAuditModal() {
+            const body = document.getElementById('auditModalBody');
+            const totalHrs = allActiveClasses.reduce((s, x) => s + x.hours, 0);
+
+            // 1. 守恆勾稽
+            const conservationHtml = `
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-3 tabular-nums">
+                    <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                        <div class="text-[11px] font-bold text-slate-500">原始 CSV 總筆數</div>
+                        <div class="text-xl font-black text-slate-800 mt-1">${auditStats.totalRaw}</div>
+                    </div>
+                    <div class="p-3.5 rounded-2xl bg-rose-50 border border-rose-200">
+                        <div class="text-[11px] font-bold text-rose-600">已剔除取消紀錄</div>
+                        <div class="text-xl font-black text-rose-700 mt-1">- ${auditStats.cancelled}</div>
+                    </div>
+                    <div class="p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
+                        <div class="text-[11px] font-bold text-amber-700">已剔除內部休假</div>
+                        <div class="text-xl font-black text-amber-800 mt-1">- ${auditStats.activeLeave}</div>
+                    </div>
+                    <div class="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200">
+                        <div class="text-[11px] font-bold text-indigo-700">最終有效排課 / 總時數</div>
+                        <div class="text-xl font-black text-indigo-800 mt-1">${auditStats.activeClass} 堂 / ${totalHrs.toFixed(1)}h</div>
+                    </div>
+                </div>
+            `;
+
+            // 2. 未分類課程即時歸戶
+            let unclassHtml = '';
+            if (auditStats.unclassified.length > 0) {
+                unclassHtml = `
+                    <div class="rounded-2xl border border-amber-300 bg-amber-50/70 p-4 space-y-3">
+                        <div class="font-black text-amber-900">⚠️ 偵測到 ${auditStats.unclassified.length} 種新班部／未分類課程名稱</div>
+                        <div class="space-y-2">
+                            ${auditStats.unclassified.map(raw => `
+                                <div class="flex items-center justify-between gap-3 bg-white p-2.5 rounded-xl border border-amber-200">
+                                    <span class="font-bold text-slate-800">${escapeHtml(raw)}</span>
+                                    <button onclick="assignCustomBranch('${escapeHtmlAttr(raw)}')" class="px-3 py-1 rounded-lg bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700">指定歸屬班部</button>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                `;
+            }
+
+            // 3. 跨時段 13:30-15:00 異常明細
+            const anomalyRowsHtml = auditStats.anomalies.length === 0
+                ? `<div class="p-6 text-center rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">✅ 本月無任何跨時段區塊預設時間異常！</div>`
+                : `
+                    <div class="space-y-2">
+                        <div class="font-black text-rose-700">🚨 跨時段區塊時間異常（共 ${auditStats.anomalies.length} 筆：上午／晚上卻停在預設 13:30-15:00）</div>
+                        <p class="text-xs text-slate-500 font-medium">※ 系統忠實呈現班表字面資料，若確認為排課忘記改時間，請回原系統修正後重新匯出 CSV。</p>
+                        <div class="overflow-x-auto rounded-xl border border-slate-200 max-h-80 overflow-y-auto">
+                            <table class="w-full text-xs text-left">
+                                <thead class="bg-rose-50 text-rose-900 font-bold sticky top-0">
+                                    <tr>
+                                        <th class="p-2.5">日期</th>
+                                        <th class="p-2.5">時段區塊</th>
+                                        <th class="p-2.5">帳面時間</th>
+                                        <th class="p-2.5">老師</th>
+                                        <th class="p-2.5">歸屬班部</th>
+                                        <th class="p-2.5">原始課程名稱</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-slate-100">
+                                    ${auditStats.anomalies.map(a => `
+                                        <tr class="hover:bg-slate-50">
+                                            <td class="p-2.5 font-bold tabular-nums">${escapeHtml(a.date)} (${escapeHtml(a.weekday)})</td>
+                                            <td class="p-2.5 font-black text-rose-700">${escapeHtml(a.block)}</td>
+                                            <td class="p-2.5 font-black text-rose-700 tabular-nums">${escapeHtml(a.timeRange)}</td>
+                                            <td class="p-2.5 font-bold">${escapeHtml(a.teacher)}</td>
+                                            <td class="p-2.5">${escapeHtml(getDisplayName(a.branch))}</td>
+                                            <td class="p-2.5 text-slate-500">${escapeHtml(a.rawCourse)}</td>
+                                        </tr>
+                                    `).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                `;
+
+            body.innerHTML = conservationHtml + unclassHtml + anomalyRowsHtml;
+            document.getElementById('auditModal').classList.remove('hidden');
+        }
+
+        function closeAuditModal() {
+            document.getElementById('auditModal').classList.add('hidden');
+        }
+
+        function assignCustomBranch(rawCourse) {
+            const target = prompt(`請輸入「${rawCourse}」要歸屬的班部名稱：\n（例如：未來領袖－本部、新竹知言，或輸入新班部名稱）`);
+            if (!target || !target.trim()) return;
+            const customMap = loadJsonStorage(STORAGE_CUSTOM_MAP_KEY);
+            customMap[rawCourse] = target.trim();
+            saveJsonStorage(STORAGE_CUSTOM_MAP_KEY, customMap);
+            processRows(lastRawCsvRows);
+            openAuditModal();
+        }
+
+        // ================= 工具函式 =================
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+        function escapeHtmlAttr(str) {
+            return escapeHtml(str).replace(/'/g, '&#39;');
+        }
+    </script>
+</body>
+</html>
